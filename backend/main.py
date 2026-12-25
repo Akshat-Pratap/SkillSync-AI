@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL")
 genai.configure(api_key=GEMINI_API_KEY)
 
 
@@ -107,7 +108,7 @@ async def upload_resume(email: str = Form(...), file: UploadFile = File(...)):
         pdf_reader = pypdf.PdfReader(io.BytesIO(await file.read()))
         resume_text = "".join([page.extract_text() + "\n" for page in pdf_reader.pages])
 
-        analysis_model = genai.GenerativeModel('gemini-2.5-flash')
+        analysis_model = genai.GenerativeModel(GEMINI_MODEL)
         prompt = f"Analyze this resume and create a brief 'Interview Blueprint'. List the candidate's top 3 skills and suggest 3 difficult interview questions to ask them based on their projects.\n\nRESUME:\n{resume_text}"
         blueprint_response = analysis_model.generate_content(prompt)
 
@@ -125,7 +126,7 @@ async def chat_with_agent(message: ChatMessage):
     if user_email not in chat_sessions:
         blueprint = users_db.get(user_email, {}).get("blueprint", "No specific background provided.")
         custom_system_prompt = f"{BASE_PROMPT}\n\nCANDIDATE BLUEPRINT (Use this to guide your questions):\n{blueprint}"
-        custom_model = genai.GenerativeModel('gemini-2.5-flash', system_instruction=custom_system_prompt)
+        custom_model = genai.GenerativeModel(GEMINI_MODEL, system_instruction=custom_system_prompt)
         chat_sessions[user_email] = custom_model.start_chat(history=[])
 
     try:
@@ -140,7 +141,7 @@ async def analyze_interview(req: AnalyzeRequest):
     if req.email not in users_db:
         raise HTTPException(status_code=404, detail="User not found")
 
-    analysis_model = genai.GenerativeModel('gemini-2.5-flash')
+    analysis_model = genai.GenerativeModel(GEMINI_MODEL)
 
     prompt = f"""
     You are an expert tech recruiter. Analyze this mock interview transcript. 
