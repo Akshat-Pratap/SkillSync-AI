@@ -33,7 +33,7 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",
         "https://skill-sync-frontend-umber.vercel.app",  # main URL
-        "https://skillsync-backend-jtl4.onrender.com",
+        "https://skill-sync-ai-wine-delta.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
