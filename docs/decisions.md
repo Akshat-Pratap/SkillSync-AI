@@ -12,6 +12,10 @@
 - 2026-12-26: Standardized report generation using google-genai structured JSON output validated via Pydantic InterviewReportSchema with 1 automatic retry.
 - 2026-12-26: Offloaded blocking SDK, PDF, and database calls from async event loop using run_in_threadpool.
 - 2026-12-26: Added ALLOWED_ORIGINS CORS configuration, /api/health endpoint, daily request rate cap (100 req/user), sanitized error responses, and pinned backend/requirements.txt.
+- 2026-12-26: Grounded interview report generation strictly in stored database turns: client passes only session_id, and server builds transcript from turns table.
+- 2026-12-26: Refined prompt so unaddressed interviewer questions are penalised as gaps, and topics not mentioned by candidate are never credited.
+- 2026-12-26: Corrected token accounting across all calls: input_tokens = prompt_tokens, output_tokens = total_tokens - prompt_tokens (including thinking tokens).
+
 
 
 

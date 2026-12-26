@@ -103,6 +103,16 @@ def close_active_sessions(user_id: str) -> None:
     client = get_db_client()
     client.table("interview_sessions").update({"status": "completed"}).eq("user_id", str(user_id)).eq("status", "active").execute()
 
+def get_session_by_id(session_id: str) -> Optional[Dict[str, Any]]:
+    client = get_db_client()
+    res = client.table("interview_sessions").select("*").eq("id", str(session_id)).limit(1).execute()
+    return res.data[0] if res.data else None
+
+
+def close_session(session_id: str) -> None:
+    client = get_db_client()
+    client.table("interview_sessions").update({"status": "completed"}).eq("id", str(session_id)).execute()
+
 
 def get_session_turns(session_id: str) -> List[Dict[str, Any]]:
     client = get_db_client()

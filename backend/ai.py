@@ -95,10 +95,13 @@ def _generate_with_fallback(
             usage = {}
             if getattr(response, "usage_metadata", None):
                 meta = response.usage_metadata
+                prompt_cnt = getattr(meta, "prompt_token_count", 0) or 0
+                total_cnt = getattr(meta, "total_token_count", 0) or 0
+                output_cnt = max(0, total_cnt - prompt_cnt)
                 usage = {
-                    "prompt_tokens": getattr(meta, "prompt_token_count", 0),
-                    "candidates_tokens": getattr(meta, "candidates_token_count", 0),
-                    "total_tokens": getattr(meta, "total_token_count", 0),
+                    "input_tokens": prompt_cnt,
+                    "output_tokens": output_cnt,
+                    "total_tokens": total_cnt,
                 }
 
             return (response.text or "").strip(), usage, target_model
@@ -115,10 +118,13 @@ def _generate_with_fallback(
                     usage = {}
                     if getattr(response, "usage_metadata", None):
                         meta = response.usage_metadata
+                        prompt_cnt = getattr(meta, "prompt_token_count", 0) or 0
+                        total_cnt = getattr(meta, "total_token_count", 0) or 0
+                        output_cnt = max(0, total_cnt - prompt_cnt)
                         usage = {
-                            "prompt_tokens": getattr(meta, "prompt_token_count", 0),
-                            "candidates_tokens": getattr(meta, "candidates_token_count", 0),
-                            "total_tokens": getattr(meta, "total_token_count", 0),
+                            "input_tokens": prompt_cnt,
+                            "output_tokens": output_cnt,
+                            "total_tokens": total_cnt,
                         }
                     return (response.text or "").strip(), usage, target_model
                 except Exception as inner_err:
@@ -170,7 +176,13 @@ def generate_chat_reply(
 
 def generate_interview_report(transcript: str) -> Tuple[InterviewReportSchema, Dict[str, Any], str]:
     prompt = (
-        f"You are an expert tech recruiter for ProveYours. Analyze this mock interview transcript.\n\n"
+        f"You are an expert technical interviewer and auditor for ProveYours.\n"
+        f"Analyze this mock interview transcript with STRICT GROUNDING in candidate answers.\n\n"
+        f"GROUNDING & EVALUATION RULES:\n"
+        f"1. STRICT FACTUAL ACCURACY: Every claim in 'detailed_analysis' and 'overall_impression' MUST cite or be directly supported by something the candidate specifically stated in the transcript.\n"
+        f"2. DO NOT HALLUCINATE OR CREDIT UNMENTIONED TOPICS: If a candidate did not explicitly mention a concept, protocol, library, or technique, you MUST NOT claim they explained it or know it.\n"
+        f"3. UNADDRESSED TOPICS ARE GAPS: Any question or aspect asked by the interviewer that the candidate failed to address or answer must be classified as an unaddressed gap in 'areas_for_improvement' or critique, NEVER credited.\n"
+        f"4. SCORING INTEGRITY: Calibrate overall_score and metrics strictly based on what was actually said, not inferred.\n\n"
         f"TRANSCRIPT:\n{transcript}"
     )
     last_exc = None
@@ -189,3 +201,4 @@ def generate_interview_report(transcript: str) -> Tuple[InterviewReportSchema, D
             last_exc = e
 
     raise RuntimeError(f"Report analysis failed after 2 attempts: {last_exc}")
+

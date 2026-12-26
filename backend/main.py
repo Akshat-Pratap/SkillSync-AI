@@ -84,7 +84,9 @@ class ChatMessage(BaseModel):
 
 
 class AnalyzeRequest(BaseModel):
-    transcript: str
+    session_id: Optional[str] = None
+    transcript: Optional[str] = None
+
 
 
 @app.get("/api/health")
@@ -301,12 +303,36 @@ async def analyze_interview(
     user_id = claims["sub"]
     check_daily_cap(user_id)
 
-    if not req.transcript.strip():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Transcript cannot be empty.")
+    # 1. Determine target session
+    session_id = req.session_id
+    if session_id:
+        session = await run_in_threadpool(db.get_session_by_id, session_id)
+        if not session or str(session.get("user_id")) != str(user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    else:
+        # Fall back to latest active session for this user
+        session = await run_in_threadpool(db.get_or_create_active_session, user_id)
+        session_id = session.get("id")
+
+    # 2. Reconstruct transcript strictly from database turns if available
+    turns = await run_in_threadpool(db.get_session_turns, session_id)
+    if turns:
+        transcript_lines = []
+        for t in turns:
+            speaker = "Interviewer" if t["role"] == "model" else "Candidate"
+            transcript_lines.append(f"{speaker}: {t['content']}")
+        transcript = "\n\n".join(transcript_lines)
+    elif req.transcript and req.transcript.strip():
+        transcript = req.transcript.strip()
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No interview turns found in session to analyze.",
+        )
 
     try:
         report_obj, usage, model_used = await run_in_threadpool(
-            ai.generate_interview_report, req.transcript
+            ai.generate_interview_report, transcript
         )
     except Exception as e:
         logger.error(f"Interview analysis failed: {e}")
@@ -315,9 +341,6 @@ async def analyze_interview(
     existing_reports = await run_in_threadpool(db.get_user_reports, user_id)
     report_num = len(existing_reports) + 1
     title = f"Mock Interview {report_num:02d}"
-
-    active_session = await run_in_threadpool(db.get_or_create_active_session, user_id)
-    session_id = active_session.get("id")
 
     report_dict = report_obj.model_dump()
     await run_in_threadpool(
@@ -329,7 +352,8 @@ async def analyze_interview(
         content=report_dict,
     )
 
-    await run_in_threadpool(db.close_active_sessions, user_id)
+    # Close session
+    await run_in_threadpool(db.close_session, session_id)
 
     all_reports = await run_in_threadpool(db.get_user_reports, user_id)
     shaped_reports = [
@@ -343,3 +367,4 @@ async def analyze_interview(
         "model_used": model_used,
         "tokens": usage,
     }
+
