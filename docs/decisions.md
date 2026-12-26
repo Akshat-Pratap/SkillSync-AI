@@ -17,6 +17,9 @@
 - 2026-12-26: Corrected token accounting across all calls: input_tokens = prompt_tokens, output_tokens = total_tokens - prompt_tokens (including thinking tokens).
 - 2026-12-26: Resolved truncation in chat calls by increasing max_output_tokens to 1000 and setting low thinking_budget (128 tokens), ensuring models terminate with FinishReason.STOP and full sentences.
 - 2026-12-26: Enforced multi-tenant isolation on sessions: requesting chat or reports across foreign session IDs validates ownership against authenticated token sub and returns 404.
+- 2026-12-26: Updated frontend/src/App.js to persist signed JWT in localStorage, pass Bearer header on protected API calls, reset session on logout or 401 response, pass active session_id on /api/chat and /api/analyze_interview, and rebranded visible app titles to ProveYours.
+- 2026-12-26: Executed full Playwright end-to-end browser walkthrough: verified user registration, token storage, PDF resume upload, multi-turn interview with clarification prompt for vague answers, report generation grounded in database turns, and detailed analytics rendering with 0 network failures.
+
 
 
 

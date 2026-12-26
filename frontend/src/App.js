@@ -180,7 +180,12 @@ function LoginPage({ onLogin }) {
     try {
       const res = await fetch(`${API_URL}${ep}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
       const data = await res.json();
-      if (res.ok) onLogin(data.user);
+      if (res.ok) {
+        if (data.token) {
+          localStorage.setItem('proveyours_token', data.token);
+        }
+        onLogin(data.user);
+      }
       else setError(data.detail||'Authentication failed');
     } catch { setError('Network error. Is the backend running?'); }
     finally { setLoading(false); }
@@ -196,8 +201,8 @@ function LoginPage({ onLogin }) {
         <div style={{display:'flex',alignItems:'center',gap:14,marginBottom:32,justifyContent:'center'}}>
           <LogoCube size={52} color={0x0066ff}/>
           <div>
-            <div className="glow-text" style={{fontSize:'1.7rem',fontWeight:700,letterSpacing:'-0.5px',lineHeight:1}}>SkillSync AI</div>
-            <div style={{color:G.muted,fontSize:'0.72rem',letterSpacing:'2px',textTransform:'uppercase',marginTop:3}}>Interview Platform</div>
+            <div className="glow-text" style={{fontSize:'1.7rem',fontWeight:700,letterSpacing:'-0.5px',lineHeight:1}}>ProveYours</div>
+            <div style={{color:G.muted,fontSize:'0.72rem',letterSpacing:'2px',textTransform:'uppercase',marginTop:3}}>Proof of Skill Platform</div>
           </div>
         </div>
 
@@ -260,8 +265,8 @@ function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, isIncomplete 
       <div style={{display:'flex',alignItems:'center',gap:10,padding:'8px 10px',marginBottom:24}}>
         <LogoCube size={36} color={0x0066ff}/>
         <div>
-          <div className="glow-text" style={{fontSize:'1.05rem',fontWeight:700,letterSpacing:'-0.3px'}}>SkillSync</div>
-          <div style={{fontSize:'0.62rem',color:G.muted,letterSpacing:'1.5px',textTransform:'uppercase'}}>AI Platform</div>
+          <div className="glow-text" style={{fontSize:'1.05rem',fontWeight:700,letterSpacing:'-0.3px'}}>ProveYours</div>
+          <div style={{fontSize:'0.62rem',color:G.muted,letterSpacing:'1.5px',textTransform:'uppercase'}}>Proof of Skill</div>
         </div>
       </div>
 
@@ -295,7 +300,7 @@ function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, isIncomplete 
 }
 
 /* ── DASHBOARD ── */
-function Dashboard({ currentUser, setCurrentUser, setActiveTab }) {
+function Dashboard({ currentUser, setCurrentUser, setActiveTab, onLogout }) {
   const [resumeFile, setResumeFile] = useState(null);
   const [isParsing, setIsParsing] = useState(false);
   const isIncomplete = !currentUser.phone||!currentUser.college||!currentUser.job_preference;
@@ -304,8 +309,20 @@ function Dashboard({ currentUser, setCurrentUser, setActiveTab }) {
     if (!e.target.files?.[0]) return;
     const file = e.target.files[0];
     setResumeFile(file.name); setIsParsing(true);
-    const fd = new FormData(); fd.append('file',file); fd.append('email',currentUser.email);
-    try { await fetch(`${API_URL}/api/upload_resume`,{method:'POST',body:fd}); } catch {}
+    const fd = new FormData(); fd.append('file',file);
+    const token = localStorage.getItem('proveyours_token');
+    try {
+      const res = await fetch(`${API_URL}/api/upload_resume`,{
+        method:'POST',
+        headers: token ? {'Authorization': `Bearer ${token}`} : {},
+        body:fd
+      });
+      if (res.status === 401) { onLogout(); return; }
+      const data = await res.json();
+      if (res.ok && data.blueprint) {
+        setCurrentUser(prev => ({ ...prev, blueprint: data.blueprint }));
+      }
+    } catch {}
     finally { setIsParsing(false); }
   };
 
@@ -428,9 +445,10 @@ function Dashboard({ currentUser, setCurrentUser, setActiveTab }) {
 }
 
 /* ── INTERVIEW PAGE ── */
-function InterviewPage({ currentUser, setCurrentUser, setActiveTab }) {
-  const defaultMsg = {sender:'ai',text:"Welcome to your SkillSync AI Mock Interview. I'm ready when you are. Please introduce yourself and let's begin."};
+function InterviewPage({ currentUser, setCurrentUser, setActiveTab, onLogout }) {
+  const defaultMsg = {sender:'ai',text:"Welcome to your ProveYours AI Mock Interview. I'm ready when you are. Please introduce yourself and let's begin."};
   const [messages, setMessages] = useState([defaultMsg]);
+  const [sessionId, setSessionId] = useState(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [active, setActive] = useState(false);
@@ -458,10 +476,23 @@ function InterviewPage({ currentUser, setCurrentUser, setActiveTab }) {
     const msg = input;
     setMessages(prev=>[...prev,{sender:'user',text:msg}]);
     setInput(''); setLoading(true);
+    const token = localStorage.getItem('proveyours_token');
     try {
-      const res = await fetch(`${API_URL}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:currentUser.email,user_message:msg})});
+      const payload = { user_message: msg };
+      if (sessionId) payload.session_id = sessionId;
+
+      const res = await fetch(`${API_URL}/api/chat`,{
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          ...(token ? {'Authorization': `Bearer ${token}`} : {})
+        },
+        body:JSON.stringify(payload)
+      });
+      if (res.status === 401) { onLogout(); return; }
       const data = await res.json();
       if(data.status==='success'){
+        if (data.session_id) setSessionId(data.session_id);
         setMessages(prev=>[...prev,{sender:'ai',text:data.reply}]);
         if('speechSynthesis' in window){window.speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(data.reply);u.rate=1.0;window.speechSynthesis.speak(u);}
       }
@@ -469,26 +500,45 @@ function InterviewPage({ currentUser, setCurrentUser, setActiveTab }) {
     finally { setLoading(false); }
   };
 
+  const startInterview = () => {
+    // Starting a new interview creates a new session and clears previous messages
+    setSessionId(null);
+    setMessages([defaultMsg]);
+    setActive(true);
+  };
+
   const endInterview = async () => {
     setActive(false);
     window.speechSynthesis?.cancel();
-    if(messages.length<=1){setMessages([defaultMsg]);return;}
+    if(messages.length<=1){setMessages([defaultMsg]);setSessionId(null);return;}
     setAnalyzing(true);
-    const transcript = messages.map(m=>`${m.sender.toUpperCase()}: ${m.text}`).join('\n\n');
+    const token = localStorage.getItem('proveyours_token');
     try {
-      const res = await fetch(`${API_URL}/api/analyze_interview`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:currentUser.email,transcript})});
+      const payload = {};
+      if (sessionId) payload.session_id = sessionId;
+
+      const res = await fetch(`${API_URL}/api/analyze_interview`,{
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          ...(token ? {'Authorization': `Bearer ${token}`} : {})
+        },
+        body:JSON.stringify(payload)
+      });
+      if (res.status === 401) { onLogout(); return; }
       const data = await res.json();
       if(res.ok){
-        // ✅ Update currentUser with new reports so Analytics tab shows them
         setCurrentUser(prev=>({...prev, reports: data.reports}));
         setShowReport(true);
         setMessages([defaultMsg]);
+        setSessionId(null);
       } else {
-        alert('Analysis failed. The AI API might be rate-limited. Try again soon.');
+        alert('Analysis failed: ' + (data.detail || 'The AI API might be busy. Try again soon.'));
       }
     } catch { alert('Network Error: Could not reach the analysis server.'); }
     finally { setAnalyzing(false); }
   };
+
 
   return (
     <div style={{display:'flex',flex:1,overflow:'hidden',position:'relative'}} className="fade-in">
@@ -548,7 +598,7 @@ function InterviewPage({ currentUser, setCurrentUser, setActiveTab }) {
             💡 Your answers are recorded and analyzed by AI to generate a detailed performance report when you end the session.
           </div>
 
-          <button onClick={active?endInterview:()=>setActive(true)} className={active?'btn-danger':'btn-primary'} style={{padding:'13px',fontWeight:700,fontSize:'0.92rem',marginTop:'auto'}}>
+          <button onClick={active?endInterview:startInterview} className={active?'btn-danger':'btn-primary'} style={{padding:'13px',fontWeight:700,fontSize:'0.92rem',marginTop:'auto'}}>
             {active?'⬛ End & Analyze':'▶ Start Interview'}
           </button>
         </div>
@@ -608,19 +658,29 @@ function InterviewPage({ currentUser, setCurrentUser, setActiveTab }) {
 }
 
 /* ── PROFILE PAGE ── */
-function ProfilePage({ currentUser, setCurrentUser }) {
+function ProfilePage({ currentUser, setCurrentUser, onLogout }) {
   const [form, setForm] = useState({name:currentUser.name||'',phone:currentUser.phone||'',college:currentUser.college||'',job_preference:currentUser.job_preference||'',new_password:''});
   const [msg, setMsg] = useState('');
 
   const submit = async e => {
     e.preventDefault(); setMsg('Saving...');
+    const token = localStorage.getItem('proveyours_token');
     try {
-      const res = await fetch(`${API_URL}/api/update_profile`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:currentUser.email,...form})});
+      const res = await fetch(`${API_URL}/api/update_profile`,{
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          ...(token ? {'Authorization': `Bearer ${token}`} : {})
+        },
+        body:JSON.stringify(form)
+      });
+      if (res.status === 401) { onLogout(); return; }
       const data = await res.json();
       if(res.ok){setCurrentUser(data.user);setMsg('✓ Profile saved successfully!');setTimeout(()=>setMsg(''),3000);}
       else setMsg('Error: '+data.detail);
     } catch { setMsg('Network error.'); }
   };
+
 
   return (
     <div style={{padding:32,maxWidth:720,margin:'0 auto',overflowY:'auto',flex:1}} className="fade-in">
@@ -817,6 +877,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
 
   const logout = () => {
+    localStorage.removeItem('proveyours_token');
     setCurrentUser(null);
     setActiveTab('dashboard');
     window.speechSynthesis?.cancel();
@@ -843,9 +904,9 @@ export default function App() {
           isIncomplete={isIncomplete}
         />
         <main style={{flex:1,display:'flex',overflow:'hidden',position:'relative'}}>
-          {activeTab==='dashboard' && <Dashboard currentUser={currentUser} setCurrentUser={setCurrentUser} setActiveTab={setActiveTab}/>}
-          {activeTab==='interview' && <InterviewPage currentUser={currentUser} setCurrentUser={setCurrentUser} setActiveTab={setActiveTab}/>}
-          {activeTab==='profile'   && <ProfilePage currentUser={currentUser} setCurrentUser={setCurrentUser}/>}
+          {activeTab==='dashboard' && <Dashboard currentUser={currentUser} setCurrentUser={setCurrentUser} setActiveTab={setActiveTab} onLogout={logout}/>}
+          {activeTab==='interview' && <InterviewPage currentUser={currentUser} setCurrentUser={setCurrentUser} setActiveTab={setActiveTab} onLogout={logout}/>}
+          {activeTab==='profile'   && <ProfilePage currentUser={currentUser} setCurrentUser={setCurrentUser} onLogout={logout}/>}
           {activeTab==='analytics' && <AnalyticsPage currentUser={currentUser}/>}
         </main>
       </div>
