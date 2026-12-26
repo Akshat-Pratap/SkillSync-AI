@@ -19,6 +19,9 @@
 - 2026-12-26: Enforced multi-tenant isolation on sessions: requesting chat or reports across foreign session IDs validates ownership against authenticated token sub and returns 404.
 - 2026-12-26: Updated frontend/src/App.js to persist signed JWT in localStorage, pass Bearer header on protected API calls, reset session on logout or 401 response, pass active session_id on /api/chat and /api/analyze_interview, and rebranded visible app titles to ProveYours.
 - 2026-12-26: Executed full Playwright end-to-end browser walkthrough: verified user registration, token storage, PDF resume upload, multi-turn interview with clarification prompt for vague answers, report generation grounded in database turns, and detailed analytics rendering with 0 network failures.
+- 2026-12-26: Created unit test suite in backend/tests/test_foundation.py verifying password hashing, token validation, report schema validation with mocked LLM, and protected route authorization.
+- 2026-12-26: Authored deployment guides for Render (backend) and Vercel (frontend) in docs/deployment.md.
+
 
 
 
