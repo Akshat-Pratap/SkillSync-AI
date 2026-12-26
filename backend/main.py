@@ -1,194 +1,388 @@
-import json
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import google.generativeai as genai
-import uvicorn
-import pypdf
 import io
 import os
+import logging
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, List
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Depends, status
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, EmailStr
+import pypdf
 from dotenv import load_dotenv
 
+from backend.auth import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user_claims,
+)
+from backend import db
+from backend import ai
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("proveyours.main")
+
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 load_dotenv()
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = os.getenv("GEMINI_MODEL")
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
-genai.configure(api_key=GEMINI_API_KEY)
 
+ALLOWED_ORIGINS_RAW = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:3000,https://skill-sync-frontend-umber.vercel.app,https://skill-sync-ai-wine-delta.vercel.app"
+)
+ALLOWED_ORIGINS = [orig.strip() for orig in ALLOWED_ORIGINS_RAW.split(",") if orig.strip()]
 
-BASE_PROMPT = """
-You are a rigorous but fair Software Engineering Mock Interviewer. 
-Your goal is to test the candidate's knowledge based on their specific resume and background.
-CRITICAL RULES:
-1. Do not break character. 
-2. ASK ONLY ONE QUESTION AT A TIME. Never bundle multiple questions together.
-3. Keep your responses EXTREMELY concise. Maximum 2 to 3 short sentences per response. 
-4. Make it feel like a real, spoken back-and-forth conversation.
-5. If the user's answer is vague, politely ask them to clarify or provide a specific example.
-"""
-
-app = FastAPI(title="SkillSync AI Backend")
+app = FastAPI(title="ProveYours API", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        FRONTEND_URL,
-        "https://skill-sync-frontend-umber.vercel.app",  # main URL
-        "https://skill-sync-ai-wine-delta.vercel.app",
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-users_db = {}
-chat_sessions = {}
+MAX_PDF_SIZE_BYTES = 5 * 1024 * 1024
+MAX_PDF_PAGES = 15
+MAX_TURNS_PER_SESSION = 12
+DAILY_REQUEST_CAP = 100
+
+_daily_requests: Dict[str, int] = {}
+
+
+def check_daily_cap(user_id: str) -> None:
+    today_key = f"{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+    current_count = _daily_requests.get(today_key, 0)
+    if current_count >= DAILY_REQUEST_CAP:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily request quota reached. Please try again tomorrow.",
+        )
+    _daily_requests[today_key] = current_count + 1
+
 
 class UserRegister(BaseModel):
     name: str
-    email: str
+    email: EmailStr
     password: str
+
 
 class UserLogin(BaseModel):
-    email: str
+    email: EmailStr
     password: str
 
+
 class UserProfileUpdate(BaseModel):
-    email: str
     name: str
     phone: str = ""
     college: str = ""
     job_preference: str = ""
     new_password: str = ""
 
+
 class ChatMessage(BaseModel):
-    email: str
     user_message: str
+    session_id: Optional[str] = None
+
+
 
 class AnalyzeRequest(BaseModel):
-    email: str
-    transcript: str
+    session_id: Optional[str] = None
+    transcript: Optional[str] = None
+
+
+
+@app.get("/api/health")
+async def health_check():
+    return {
+        "status": "healthy",
+        "service": "ProveYours API",
+        "model": ai.MODEL_NAME,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
 
 @app.post("/api/register")
-async def register_user(user: UserRegister):
-    if user.email in users_db:
-        raise HTTPException(status_code=400, detail="Email already registered")
-    users_db[user.email] = {
-        "name": user.name, "email": user.email, "password": user.password,
-        "phone": "", "college": "", "job_preference": "", "blueprint": "",
-        "reports": []
+async def register_user(req: UserRegister):
+    email_clean = req.email.lower().strip()
+    existing = await run_in_threadpool(db.get_user_by_email, email_clean)
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email already registered",
+        )
+
+    pwd_hash = await run_in_threadpool(hash_password, req.password)
+    new_user = await run_in_threadpool(db.create_user, email_clean, pwd_hash, req.name)
+    token = create_access_token(user_id=new_user["id"], email=email_clean)
+
+    user_data = await run_in_threadpool(db.format_user_response, new_user, [])
+    return {
+        "message": "Success",
+        "token": token,
+        "user": user_data,
     }
-    return {"message": "Success", "user": users_db[user.email]}
+
 
 @app.post("/api/login")
-async def login_user(user: UserLogin):
-    db_user = users_db.get(user.email)
-    if not db_user or db_user["password"] != user.password:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    return {"message": "Success", "user": db_user}
+async def login_user(req: UserLogin):
+    email_clean = req.email.lower().strip()
+    user = await run_in_threadpool(db.get_user_by_email, email_clean)
+    if not user or not verify_password(req.password, user.get("password_hash", "")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+
+    token = create_access_token(user_id=user["id"], email=email_clean)
+    user_data = await run_in_threadpool(db.format_user_response, user)
+    return {
+        "message": "Success",
+        "token": token,
+        "user": user_data,
+    }
+
 
 @app.post("/api/update_profile")
-async def update_profile(profile: UserProfileUpdate):
-    if profile.email not in users_db:
-        raise HTTPException(status_code=404, detail="User not found")
-    user = users_db[profile.email]
-    user["name"] = profile.name
-    user["phone"] = profile.phone
-    user["college"] = profile.college
-    user["job_preference"] = profile.job_preference
+async def update_profile(
+    profile: UserProfileUpdate,
+    claims: Dict[str, Any] = Depends(get_current_user_claims),
+):
+    user_id = claims["sub"]
+    user = await run_in_threadpool(db.get_user_by_id, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    new_hash = None
     if profile.new_password.strip():
-        user["password"] = profile.new_password
-    return {"message": "Success", "user": user}
+        new_hash = await run_in_threadpool(hash_password, profile.new_password)
+
+    updated_user = await run_in_threadpool(
+        db.update_user_profile,
+        user_id=user_id,
+        name=profile.name,
+        phone=profile.phone,
+        college=profile.college,
+        job_preference=profile.job_preference,
+        password_hash=new_hash,
+    )
+
+    user_data = await run_in_threadpool(db.format_user_response, updated_user)
+    return {"message": "Success", "user": user_data}
+
 
 @app.post("/api/upload_resume")
-async def upload_resume(email: str = Form(...), file: UploadFile = File(...)):
-    if email not in users_db:
-        raise HTTPException(status_code=404, detail="User not found")
+async def upload_resume(
+    file: UploadFile = File(...),
+    claims: Dict[str, Any] = Depends(get_current_user_claims),
+):
+    user_id = claims["sub"]
+    check_daily_cap(user_id)
+
+    filename = (file.filename or "").lower()
+    if not filename.endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PDF files are supported.",
+        )
+
+    content = await file.read()
+    if len(content) > MAX_PDF_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File size exceeds maximum allowed limit of 5 MB.",
+        )
+
+    def _extract_pdf(raw_bytes: bytes) -> str:
+        try:
+            reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
+            if len(reader.pages) > MAX_PDF_PAGES:
+                raise ValueError(f"PDF exceeds {MAX_PDF_PAGES}-page limit.")
+            extracted = []
+            for page in reader.pages:
+                txt = page.extract_text() or ""
+                extracted.append(txt)
+            return "\n".join(extracted).strip()
+        except Exception as e:
+            raise ValueError(str(e))
+
     try:
-        pdf_reader = pypdf.PdfReader(io.BytesIO(await file.read()))
-        resume_text = "".join([page.extract_text() + "\n" for page in pdf_reader.pages])
+        extracted_text = await run_in_threadpool(_extract_pdf, content)
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to parse PDF file.")
 
-        analysis_model = genai.GenerativeModel(GEMINI_MODEL)
-        prompt = f"Analyze this resume and create a brief 'Interview Blueprint'. List the candidate's top 3 skills and suggest 3 difficult interview questions to ask them based on their projects.\n\nRESUME:\n{resume_text}"
-        blueprint_response = analysis_model.generate_content(prompt)
+    if not extracted_text or len(extracted_text) < 50:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Scanned or empty PDF detected: unable to extract text. Please upload a searchable PDF.",
+        )
 
-        users_db[email]["blueprint"] = blueprint_response.text
-        if email in chat_sessions:
-            del chat_sessions[email]
-
-        return {"message": "Blueprint generated", "blueprint": blueprint_response.text}
+    try:
+        blueprint_text, usage, model_used, finish_reason = await run_in_threadpool(
+            ai.generate_resume_blueprint, extracted_text
+        )
     except Exception as e:
-        raise HTTPException(status_code=500, detail="Failed to parse resume")
+        logger.error(f"Blueprint generation failed: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to analyze resume.")
+
+    await run_in_threadpool(db.update_user_blueprint, user_id, blueprint_text)
+    await run_in_threadpool(db.close_active_sessions, user_id)
+
+    return {
+        "message": "Blueprint generated",
+        "blueprint": blueprint_text,
+        "model_used": model_used,
+        "tokens": usage,
+    }
+
+
 
 @app.post("/api/chat")
-async def chat_with_agent(message: ChatMessage):
-    user_email = message.email
-    if user_email not in chat_sessions:
-        blueprint = users_db.get(user_email, {}).get("blueprint", "No specific background provided.")
-        custom_system_prompt = f"{BASE_PROMPT}\n\nCANDIDATE BLUEPRINT (Use this to guide your questions):\n{blueprint}"
-        custom_model = genai.GenerativeModel(GEMINI_MODEL, system_instruction=custom_system_prompt)
-        chat_sessions[user_email] = custom_model.start_chat(history=[])
+async def chat_with_agent(
+    message: ChatMessage,
+    claims: Dict[str, Any] = Depends(get_current_user_claims),
+):
+    user_id = claims["sub"]
+    check_daily_cap(user_id)
+
+    user = await run_in_threadpool(db.get_user_by_id, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    blueprint = user.get("blueprint", "")
+    if message.session_id:
+        session = await run_in_threadpool(db.get_session_by_id, message.session_id)
+        if not session or str(session.get("user_id")) != str(user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    else:
+        session = await run_in_threadpool(
+            db.get_or_create_active_session, user_id, user.get("job_preference") or "General SWE"
+        )
+
+
+    turns = await run_in_threadpool(db.get_session_turns, session["id"])
+    if len(turns) >= MAX_TURNS_PER_SESSION * 2:
+        return {
+            "reply": "We have reached the maximum number of turns for this interview session. Please conclude the session to view your feedback report.",
+            "status": "success",
+            "session_id": str(session["id"]),
+            "cap_reached": True,
+        }
+
+    next_order = len(turns) + 1
+    await run_in_threadpool(
+        db.record_turn,
+        session_id=session["id"],
+        role="user",
+        content=message.user_message,
+        turn_order=next_order,
+    )
 
     try:
-        session = chat_sessions[user_email]
-        response = session.send_message(message.user_message)
-        return {"reply": response.text, "status": "success"}
+        reply_text, usage, model_used, finish_reason = await run_in_threadpool(
+            ai.generate_chat_reply, blueprint, turns, message.user_message
+        )
     except Exception as e:
+        logger.error(f"Chat generation error: {e}")
         return {"reply": "Sorry, I lost my connection. Could you repeat that?", "status": "error"}
 
+    await run_in_threadpool(
+        db.record_turn,
+        session_id=session["id"],
+        role="model",
+        content=reply_text,
+        turn_order=next_order + 1,
+        model_used=model_used,
+    )
+
+
+    return {
+        "reply": reply_text,
+        "status": "success",
+        "session_id": str(session["id"]),
+        "model_used": model_used,
+        "tokens": usage,
+        "finish_reason": finish_reason,
+    }
+
+
+
 @app.post("/api/analyze_interview")
-async def analyze_interview(req: AnalyzeRequest):
-    if req.email not in users_db:
-        raise HTTPException(status_code=404, detail="User not found")
+async def analyze_interview(
+    req: AnalyzeRequest,
+    claims: Dict[str, Any] = Depends(get_current_user_claims),
+):
+    user_id = claims["sub"]
+    check_daily_cap(user_id)
 
-    analysis_model = genai.GenerativeModel(GEMINI_MODEL)
+    # 1. Determine target session
+    session_id = req.session_id
+    if session_id:
+        session = await run_in_threadpool(db.get_session_by_id, session_id)
+        if not session or str(session.get("user_id")) != str(user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    else:
+        # Fall back to latest active session for this user
+        session = await run_in_threadpool(db.get_or_create_active_session, user_id)
+        session_id = session.get("id")
 
-    prompt = f"""
-    You are an expert tech recruiter. Analyze this mock interview transcript. 
-    You MUST respond in pure JSON format. Do not use markdown blocks like ```json.
-    Use this exact JSON structure:
-    {{
-        "overall_score": 85,
-        "metrics": {{
-            "communication": 80,
-            "technical_depth": 90,
-            "confidence": 85
-        }},
-        "overall_impression": "Write a 3 sentence summary here.",
-        "detailed_analysis": "Write a detailed paragraph here.",
-        "areas_for_improvement": ["Point 1", "Point 2", "Point 3"]
-    }}
-
-    TRANSCRIPT:
-    {req.transcript}
-    """
+    # 2. Reconstruct transcript strictly from database turns if available
+    turns = await run_in_threadpool(db.get_session_turns, session_id)
+    if turns:
+        transcript_lines = []
+        for t in turns:
+            speaker = "Interviewer" if t["role"] == "model" else "Candidate"
+            transcript_lines.append(f"{speaker}: {t['content']}")
+        transcript = "\n\n".join(transcript_lines)
+    elif req.transcript and req.transcript.strip():
+        transcript = req.transcript.strip()
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No interview turns found in session to analyze.",
+        )
 
     try:
-        response = analysis_model.generate_content(prompt)
-
-        raw_text = response.text.strip()
-        if raw_text.startswith("```json"):
-            raw_text = raw_text[7:-3].strip()
-        elif raw_text.startswith("```"):
-            raw_text = raw_text[3:-3].strip()
-
-        parsed_report = json.loads(raw_text)
-
-        if "reports" not in users_db[req.email]:
-            users_db[req.email]["reports"] = []
-
-        report_num = len(users_db[req.email]["reports"]) + 1
-        new_report = {
-            "id": report_num,
-            "title": f"Mock Interview {report_num:02d}",
-            "content": parsed_report
-        }
-        users_db[req.email]["reports"].insert(0, new_report)
-
-        if req.email in chat_sessions:
-            del chat_sessions[req.email]
-
-        return {"message": "Report generated", "reports": users_db[req.email]["reports"]}
+        report_obj, usage, model_used, finish_reason = await run_in_threadpool(
+            ai.generate_interview_report, transcript
+        )
     except Exception as e:
-        print(f"Analysis failed: {e}")
-        raise HTTPException(status_code=500, detail="Analysis failed")
+        logger.error(f"Interview analysis failed: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Analysis failed")
+
+
+    existing_reports = await run_in_threadpool(db.get_user_reports, user_id)
+    report_num = len(existing_reports) + 1
+    title = f"Mock Interview {report_num:02d}"
+
+    report_dict = report_obj.model_dump()
+    report_dict["model_used"] = model_used
+
+    await run_in_threadpool(
+        db.save_report,
+        user_id=user_id,
+        session_id=session_id,
+        title=title,
+        overall_score=report_obj.overall_score,
+        content=report_dict,
+        model_used=model_used,
+    )
+
+
+    # Close session
+    await run_in_threadpool(db.close_session, session_id)
+
+    all_reports = await run_in_threadpool(db.get_user_reports, user_id)
+    shaped_reports = [
+        {"id": str(r["id"]), "title": r["title"], "content": r["content"]}
+        for r in all_reports
+    ]
+
+    return {
+        "message": "Report generated",
+        "reports": shaped_reports,
+        "model_used": model_used,
+        "tokens": usage,
+    }
+
