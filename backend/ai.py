@@ -1,0 +1,191 @@
+import os
+import logging
+from typing import Optional, List, Dict, Any, Tuple
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+load_dotenv()
+
+logger = logging.getLogger("proveyours.ai")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+MODEL_NAME = os.getenv("MODEL_NAME", "gemini-4-hydrogen").strip()
+FALLBACK_MODEL = "gemini-2.5-flash"
+
+_client: Optional[genai.Client] = None
+
+
+def get_genai_client() -> genai.Client:
+    global _client
+    if _client is None:
+        if not GEMINI_API_KEY:
+            raise RuntimeError("GEMINI_API_KEY is not configured")
+        _client = genai.Client(api_key=GEMINI_API_KEY)
+    return _client
+
+
+# Pydantic schema for interview feedback report
+class ReportMetrics(BaseModel):
+    communication: int = Field(..., ge=0, le=100)
+    technical_depth: int = Field(..., ge=0, le=100)
+    confidence: int = Field(..., ge=0, le=100)
+
+
+class InterviewReportSchema(BaseModel):
+    overall_score: int = Field(..., ge=0, le=100)
+    metrics: ReportMetrics
+    overall_impression: str
+    detailed_analysis: str
+    areas_for_improvement: List[str]
+
+
+INTERVIEW_BASE_PROMPT = """
+You are a rigorous but fair Software Engineering Mock Interviewer for ProveYours.
+Your goal is to test the candidate's knowledge based on their specific resume and background.
+CRITICAL RULES:
+1. Do not break character.
+2. ASK ONLY ONE QUESTION AT A TIME. Never bundle multiple questions together.
+3. Keep your responses EXTREMELY concise. Maximum 2 to 3 short sentences per response.
+4. Make it feel like a real, spoken back-and-forth conversation.
+5. If the user's answer is vague, politely ask them to clarify or provide a specific example.
+"""
+
+def _generate_with_fallback(
+    contents: Any,
+    system_instruction: Optional[str] = None,
+    max_output_tokens: Optional[int] = None,
+    response_mime_type: Optional[str] = None,
+    response_schema: Optional[Any] = None,
+) -> Tuple[str, Dict[str, Any], str]:
+    client = get_genai_client()
+    models_to_try = [MODEL_NAME]
+    if MODEL_NAME != FALLBACK_MODEL:
+        models_to_try.append(FALLBACK_MODEL)
+
+    last_error: Optional[Exception] = None
+
+    for target_model in models_to_try:
+        config_kwargs: Dict[str, Any] = {}
+        if system_instruction:
+            config_kwargs["system_instruction"] = system_instruction
+        if max_output_tokens:
+            config_kwargs["max_output_tokens"] = max_output_tokens
+        if response_mime_type:
+            config_kwargs["response_mime_type"] = response_mime_type
+        if response_schema:
+            config_kwargs["response_schema"] = response_schema
+
+        if "hydrogen" in target_model.lower():
+            try:
+                config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=1024)
+            except Exception as e:
+                logger.warning(f"ThinkingConfig init failed for {target_model}: {e}")
+
+        try:
+            config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+            response = client.models.generate_content(
+                model=target_model,
+                contents=contents,
+                config=config,
+            )
+
+            usage = {}
+            if getattr(response, "usage_metadata", None):
+                meta = response.usage_metadata
+                usage = {
+                    "prompt_tokens": getattr(meta, "prompt_token_count", 0),
+                    "candidates_tokens": getattr(meta, "candidates_token_count", 0),
+                    "total_tokens": getattr(meta, "total_token_count", 0),
+                }
+
+            return (response.text or "").strip(), usage, target_model
+        except Exception as err:
+            logger.error(f"Call failed on '{target_model}'. Error: {err}")
+            last_error = err
+            if "thinking" in str(err).lower() and "thinking_config" in config_kwargs:
+                try:
+                    del config_kwargs["thinking_config"]
+                    config = types.GenerateContentConfig(**config_kwargs)
+                    response = client.models.generate_content(
+                        model=target_model, contents=contents, config=config
+                    )
+                    usage = {}
+                    if getattr(response, "usage_metadata", None):
+                        meta = response.usage_metadata
+                        usage = {
+                            "prompt_tokens": getattr(meta, "prompt_token_count", 0),
+                            "candidates_tokens": getattr(meta, "candidates_token_count", 0),
+                            "total_tokens": getattr(meta, "total_token_count", 0),
+                        }
+                    return (response.text or "").strip(), usage, target_model
+                except Exception as inner_err:
+                    last_error = inner_err
+
+    raise RuntimeError(f"All AI model attempts failed. Last error: {last_error}")
+
+
+def generate_resume_blueprint(resume_text: str) -> Tuple[str, Dict[str, Any], str]:
+    prompt = (
+        f"Analyze this resume and create a brief 'Interview Blueprint'. "
+        f"List the candidate's top 3 skills and suggest 3 difficult interview questions "
+        f"to ask them based on their projects.\n\nRESUME:\n{resume_text}"
+    )
+    return _generate_with_fallback(contents=prompt, max_output_tokens=700)
+
+
+def generate_chat_reply(
+    blueprint: str, turns: List[Dict[str, Any]], new_user_message: str
+) -> Tuple[str, Dict[str, Any], str]:
+    system_prompt = (
+        f"{INTERVIEW_BASE_PROMPT}\n\n"
+        f"CANDIDATE BLUEPRINT (Use this to guide your questions):\n"
+        f"{blueprint or 'No specific background provided.'}"
+    )
+
+    contents: List[types.Content] = []
+    for turn in turns:
+        role = "user" if turn["role"] == "user" else "model"
+        contents.append(
+            types.Content(
+                role=role,
+                parts=[types.Part.from_text(text=turn["content"])],
+            )
+        )
+    contents.append(
+        types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=new_user_message)],
+        )
+    )
+
+    return _generate_with_fallback(
+        contents=contents,
+        system_instruction=system_prompt,
+        max_output_tokens=220,
+    )
+
+
+def generate_interview_report(transcript: str) -> Tuple[InterviewReportSchema, Dict[str, Any], str]:
+    prompt = (
+        f"You are an expert tech recruiter for ProveYours. Analyze this mock interview transcript.\n\n"
+        f"TRANSCRIPT:\n{transcript}"
+    )
+    last_exc = None
+    for attempt in range(2):
+        try:
+            raw_text, usage, model_used = _generate_with_fallback(
+                contents=prompt,
+                response_mime_type="application/json",
+                response_schema=InterviewReportSchema,
+                max_output_tokens=1500,
+            )
+            validated = InterviewReportSchema.model_validate_json(raw_text)
+            return validated, usage, model_used
+        except Exception as e:
+            logger.warning(f"Report generation attempt {attempt + 1} failed: {e}")
+            last_exc = e
+
+    raise RuntimeError(f"Report analysis failed after 2 attempts: {last_exc}")

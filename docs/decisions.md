@@ -6,6 +6,13 @@
 - 2026-12-26: Created backend/db.py Supabase service-role client persisting users, sessions, turns, and reports with RLS.
 - 2026-12-26: Secured /api/update_profile, /api/upload_resume, /api/chat, /api/analyze_interview with Bearer JWT tokens.
 - 2026-12-26: Handled duplicate email with clear 400 error and invalid login with generic 401 error.
+- 2026-12-26: Migrated from google-generativeai to google-genai SDK using gemini-4-hydrogen with fallback to gemini-2.5-flash and low thinking budget (1024 tokens).
+- 2026-12-26: Hardened resume upload: 5 MB limit, 15-page limit, pypdf safe text extraction, never storing raw file, returning 400 on scanned/empty PDFs; blueprint temporarily stored on users table until future structured claims step.
+- 2026-12-26: Made interview chat stateless by storing turns in turns table and reconstructing conversation history on each request; enforced 12 turn session cap and output token cap.
+- 2026-12-26: Standardized report generation using google-genai structured JSON output validated via Pydantic InterviewReportSchema with 1 automatic retry.
+- 2026-12-26: Offloaded blocking SDK, PDF, and database calls from async event loop using run_in_threadpool.
+- 2026-12-26: Added ALLOWED_ORIGINS CORS configuration, /api/health endpoint, daily request rate cap (100 req/user), sanitized error responses, and pinned backend/requirements.txt.
+
 
 
 - 2026-12-26: Created backend/.env template and synchronized .env.example with SUPABASE_URL, SUPABASE_SERVICE_KEY, JWT_SECRET, GEMINI_API_KEY, MODEL_NAME, and ALLOWED_ORIGINS.
