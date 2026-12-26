@@ -293,7 +293,9 @@ async def chat_with_agent(
         role="model",
         content=reply_text,
         turn_order=next_order + 1,
+        model_used=model_used,
     )
+
 
     return {
         "reply": reply_text,
@@ -355,6 +357,8 @@ async def analyze_interview(
     title = f"Mock Interview {report_num:02d}"
 
     report_dict = report_obj.model_dump()
+    report_dict["model_used"] = model_used
+
     await run_in_threadpool(
         db.save_report,
         user_id=user_id,
@@ -362,7 +366,9 @@ async def analyze_interview(
         title=title,
         overall_score=report_obj.overall_score,
         content=report_dict,
+        model_used=model_used,
     )
+
 
     # Close session
     await run_in_threadpool(db.close_session, session_id)

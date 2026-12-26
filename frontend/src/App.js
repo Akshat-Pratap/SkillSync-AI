@@ -303,12 +303,13 @@ function Sidebar({ activeTab, setActiveTab, currentUser, onLogout, isIncomplete 
 function Dashboard({ currentUser, setCurrentUser, setActiveTab, onLogout }) {
   const [resumeFile, setResumeFile] = useState(null);
   const [isParsing, setIsParsing] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const isIncomplete = !currentUser.phone||!currentUser.college||!currentUser.job_preference;
 
   const handleResume = async e => {
     if (!e.target.files?.[0]) return;
     const file = e.target.files[0];
-    setResumeFile(file.name); setIsParsing(true);
+    setResumeFile(file.name); setIsParsing(true); setUploadError('');
     const fd = new FormData(); fd.append('file',file);
     const token = localStorage.getItem('proveyours_token');
     try {
@@ -321,8 +322,12 @@ function Dashboard({ currentUser, setCurrentUser, setActiveTab, onLogout }) {
       const data = await res.json();
       if (res.ok && data.blueprint) {
         setCurrentUser(prev => ({ ...prev, blueprint: data.blueprint }));
+      } else {
+        setUploadError(data.detail || 'Failed to process resume');
       }
-    } catch {}
+    } catch {
+      setUploadError('Network error uploading resume.');
+    }
     finally { setIsParsing(false); }
   };
 
@@ -386,8 +391,9 @@ function Dashboard({ currentUser, setCurrentUser, setActiveTab, onLogout }) {
 
         <div className="glass" style={{padding:28}}>
           <div style={{fontSize:'0.75rem',color:G.muted,letterSpacing:'1.5px',textTransform:'uppercase',marginBottom:16}}>Resume Upload</div>
-          <div style={{border:`2px dashed ${isParsing?G.accent:G.border}`,borderRadius:12,padding:'32px 20px',textAlign:'center',background:'rgba(0,0,0,0.2)',transition:'all 0.3s',position:'relative',overflow:'hidden'}}>
+          <div style={{border:`2px dashed ${isParsing?G.accent:uploadError?G.red:G.border}`,borderRadius:12,padding:'32px 20px',textAlign:'center',background:'rgba(0,0,0,0.2)',transition:'all 0.3s',position:'relative',overflow:'hidden'}}>
             {isParsing&&<div className="shimmer" style={{position:'absolute',inset:0}}/>}
+            {uploadError&&<div style={{background:'rgba(255,68,102,0.1)',border:'1px solid rgba(255,68,102,0.3)',borderRadius:8,padding:'8px 12px',color:'#ff8899',fontSize:'0.82rem',marginBottom:12}}>⚠ {uploadError}</div>}
             {isParsing?(
               <div style={{position:'relative',zIndex:1}}>
                 <div style={{fontSize:'2rem',marginBottom:8}}>⚙</div>
@@ -491,10 +497,13 @@ function InterviewPage({ currentUser, setCurrentUser, setActiveTab, onLogout }) 
       });
       if (res.status === 401) { onLogout(); return; }
       const data = await res.json();
-      if(data.status==='success'){
+      if(res.ok && data.status==='success'){
         if (data.session_id) setSessionId(data.session_id);
         setMessages(prev=>[...prev,{sender:'ai',text:data.reply}]);
         if('speechSynthesis' in window){window.speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(data.reply);u.rate=1.0;window.speechSynthesis.speak(u);}
+      } else {
+        const errorDetail = data.detail || (data.status === 'error' ? data.reply : 'Chat request failed');
+        setMessages(prev=>[...prev,{sender:'ai',text:`Error (${res.status}): ${errorDetail}`}]);
       }
     } catch { setMessages(prev=>[...prev,{sender:'ai',text:'Network error.'}]); }
     finally { setLoading(false); }

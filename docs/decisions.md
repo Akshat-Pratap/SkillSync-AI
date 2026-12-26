@@ -21,6 +21,9 @@
 - 2026-12-26: Executed full Playwright end-to-end browser walkthrough: verified user registration, token storage, PDF resume upload, multi-turn interview with clarification prompt for vague answers, report generation grounded in database turns, and detailed analytics rendering with 0 network failures.
 - 2026-12-26: Created unit test suite in backend/tests/test_foundation.py verifying password hashing, token validation, report schema validation with mocked LLM, and protected route authorization.
 - 2026-12-26: Authored deployment guides for Render (backend) and Vercel (frontend) in docs/deployment.md.
+- 2026-12-26: Fixed frontend error handling so user is only signed out on HTTP 401; 404, 429, and 500 errors now render clear in-app error messages while keeping user signed in.
+- 2026-12-26: Upgraded fallback logic: logged explicit WARNING whenever fallback model is invoked, persisted model_used in database report rows and chat records, and surfaced model_used in the report response.
+
 
 
 

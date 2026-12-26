@@ -126,18 +126,28 @@ def get_session_turns(session_id: str) -> List[Dict[str, Any]]:
     return res.data or []
 
 
-def record_turn(session_id: str, role: str, content: str, turn_order: int) -> Dict[str, Any]:
+def record_turn(session_id: str, role: str, content: str, turn_order: int, model_used: Optional[str] = None) -> Dict[str, Any]:
     client = get_db_client()
-    row = {
+    row: Dict[str, Any] = {
         "session_id": str(session_id),
         "role": role,
         "content": content,
         "turn_order": turn_order,
     }
-    res = client.table("turns").insert(row).execute()
-    # Increment turn_count on session
+    if model_used:
+        row["model_used"] = model_used
+
+    try:
+        res = client.table("turns").insert(row).execute()
+    except Exception:
+        # Fallback if column not yet added to DB
+        if "model_used" in row:
+            del row["model_used"]
+            res = client.table("turns").insert(row).execute()
+
     client.table("interview_sessions").update({"turn_count": turn_order}).eq("id", str(session_id)).execute()
     return res.data[0]
+
 
 
 # --- Reports ---
@@ -154,17 +164,39 @@ def get_user_reports(user_id: str) -> List[Dict[str, Any]]:
     return res.data or []
 
 
-def save_report(user_id: str, session_id: Optional[str], title: str, overall_score: int, content: Dict[str, Any]) -> Dict[str, Any]:
+def save_report(
+    user_id: str,
+    session_id: Optional[str],
+    title: str,
+    overall_score: int,
+    content: Dict[str, Any],
+    model_used: Optional[str] = None
+) -> Dict[str, Any]:
     client = get_db_client()
-    row = {
+    # Store model_used inside content jsonb so it is guaranteed persisted across all schemas
+    if model_used and isinstance(content, dict):
+        content["model_used"] = model_used
+
+    row: Dict[str, Any] = {
         "user_id": str(user_id),
         "session_id": str(session_id) if session_id else None,
         "title": title,
         "overall_score": overall_score,
         "content": content,
     }
-    res = client.table("reports").insert(row).execute()
+    if model_used:
+        row["model_used"] = model_used
+
+    try:
+        res = client.table("reports").insert(row).execute()
+    except Exception:
+        # Fallback if column not yet added to DB
+        if "model_used" in row:
+            del row["model_used"]
+            res = client.table("reports").insert(row).execute()
+
     return res.data[0]
+
 
 
 def format_user_response(user_row: Dict[str, Any], reports: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:

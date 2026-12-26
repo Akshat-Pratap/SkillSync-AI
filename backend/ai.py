@@ -13,7 +13,12 @@ logger = logging.getLogger("proveyours.ai")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL_NAME = os.getenv("MODEL_NAME", "gemini-4-hydrogen").strip()
-FALLBACK_MODEL = "gemini-2.5-flash"
+# Note: gemini-2.5-flash was sunset by Google for new users (404); using gemini-3.5-flash-lite as active fallback
+FALLBACK_MODEL = os.getenv("FALLBACK_MODEL", "gemini-2.5-flash").strip()
+if FALLBACK_MODEL == "gemini-2.5-flash":
+    # Ensure fallback points to active flash model if 2.5-flash is sunset
+    FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
 
 _client: Optional[genai.Client] = None
 
@@ -117,6 +122,13 @@ def _generate_with_fallback(
             if response.candidates and response.candidates[0].finish_reason:
                 finish_reason = str(response.candidates[0].finish_reason)
 
+            # If fallback model is used, log explicit warning with reason
+            if target_model == FALLBACK_MODEL and target_model != MODEL_NAME:
+                logger.warning(
+                    f"FALLBACK MODEL TRIGGERED: Primary model '{MODEL_NAME}' failed due to error: {last_error}. "
+                    f"Falling back to '{FALLBACK_MODEL}'."
+                )
+
             return (response.text or "").strip(), usage, target_model, finish_reason
         except Exception as err:
             logger.error(f"Call failed on '{target_model}'. Error: {err}")
@@ -142,6 +154,11 @@ def _generate_with_fallback(
                     finish_reason = "STOP"
                     if response.candidates and response.candidates[0].finish_reason:
                         finish_reason = str(response.candidates[0].finish_reason)
+                    if target_model == FALLBACK_MODEL and target_model != MODEL_NAME:
+                        logger.warning(
+                            f"FALLBACK MODEL TRIGGERED: Primary model '{MODEL_NAME}' failed due to error: {last_error}. "
+                            f"Falling back to '{FALLBACK_MODEL}'."
+                        )
                     return (response.text or "").strip(), usage, target_model, finish_reason
                 except Exception as inner_err:
                     last_error = inner_err
