@@ -15,6 +15,9 @@
 - 2026-12-26: Grounded interview report generation strictly in stored database turns: client passes only session_id, and server builds transcript from turns table.
 - 2026-12-26: Refined prompt so unaddressed interviewer questions are penalised as gaps, and topics not mentioned by candidate are never credited.
 - 2026-12-26: Corrected token accounting across all calls: input_tokens = prompt_tokens, output_tokens = total_tokens - prompt_tokens (including thinking tokens).
+- 2026-12-26: Resolved truncation in chat calls by increasing max_output_tokens to 1000 and setting low thinking_budget (128 tokens), ensuring models terminate with FinishReason.STOP and full sentences.
+- 2026-12-26: Enforced multi-tenant isolation on sessions: requesting chat or reports across foreign session IDs validates ownership against authenticated token sub and returns 404.
+
 
 
 

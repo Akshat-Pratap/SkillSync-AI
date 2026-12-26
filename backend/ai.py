@@ -59,7 +59,12 @@ def _generate_with_fallback(
     max_output_tokens: Optional[int] = None,
     response_mime_type: Optional[str] = None,
     response_schema: Optional[Any] = None,
-) -> Tuple[str, Dict[str, Any], str]:
+    thinking_budget: Optional[int] = None,
+) -> Tuple[str, Dict[str, Any], str, str]:
+    """
+    Attempt call with target model + optional thinking budget.
+    Returns: (text, usage_dict, active_model_name, finish_reason)
+    """
     client = get_genai_client()
     models_to_try = [MODEL_NAME]
     if MODEL_NAME != FALLBACK_MODEL:
@@ -78,9 +83,11 @@ def _generate_with_fallback(
         if response_schema:
             config_kwargs["response_schema"] = response_schema
 
+        # Apply low thinking budget (default 128 tokens for chat, or passed value)
+        budget = thinking_budget if thinking_budget is not None else 128
         if "hydrogen" in target_model.lower():
             try:
-                config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=1024)
+                config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
             except Exception as e:
                 logger.warning(f"ThinkingConfig init failed for {target_model}: {e}")
 
@@ -98,13 +105,19 @@ def _generate_with_fallback(
                 prompt_cnt = getattr(meta, "prompt_token_count", 0) or 0
                 total_cnt = getattr(meta, "total_token_count", 0) or 0
                 output_cnt = max(0, total_cnt - prompt_cnt)
+                thoughts_cnt = getattr(meta, "thoughts_token_count", 0) or 0
                 usage = {
                     "input_tokens": prompt_cnt,
                     "output_tokens": output_cnt,
+                    "thoughts_tokens": thoughts_cnt,
                     "total_tokens": total_cnt,
                 }
 
-            return (response.text or "").strip(), usage, target_model
+            finish_reason = "STOP"
+            if response.candidates and response.candidates[0].finish_reason:
+                finish_reason = str(response.candidates[0].finish_reason)
+
+            return (response.text or "").strip(), usage, target_model, finish_reason
         except Exception as err:
             logger.error(f"Call failed on '{target_model}'. Error: {err}")
             last_error = err
@@ -126,25 +139,29 @@ def _generate_with_fallback(
                             "output_tokens": output_cnt,
                             "total_tokens": total_cnt,
                         }
-                    return (response.text or "").strip(), usage, target_model
+                    finish_reason = "STOP"
+                    if response.candidates and response.candidates[0].finish_reason:
+                        finish_reason = str(response.candidates[0].finish_reason)
+                    return (response.text or "").strip(), usage, target_model, finish_reason
                 except Exception as inner_err:
                     last_error = inner_err
 
     raise RuntimeError(f"All AI model attempts failed. Last error: {last_error}")
 
 
-def generate_resume_blueprint(resume_text: str) -> Tuple[str, Dict[str, Any], str]:
+
+def generate_resume_blueprint(resume_text: str) -> Tuple[str, Dict[str, Any], str, str]:
     prompt = (
         f"Analyze this resume and create a brief 'Interview Blueprint'. "
         f"List the candidate's top 3 skills and suggest 3 difficult interview questions "
         f"to ask them based on their projects.\n\nRESUME:\n{resume_text}"
     )
-    return _generate_with_fallback(contents=prompt, max_output_tokens=700)
+    return _generate_with_fallback(contents=prompt, max_output_tokens=1000, thinking_budget=256)
 
 
 def generate_chat_reply(
     blueprint: str, turns: List[Dict[str, Any]], new_user_message: str
-) -> Tuple[str, Dict[str, Any], str]:
+) -> Tuple[str, Dict[str, Any], str, str]:
     system_prompt = (
         f"{INTERVIEW_BASE_PROMPT}\n\n"
         f"CANDIDATE BLUEPRINT (Use this to guide your questions):\n"
@@ -167,14 +184,16 @@ def generate_chat_reply(
         )
     )
 
+    # Allow 1000 output tokens so thinking budget doesn't truncate the reply
     return _generate_with_fallback(
         contents=contents,
         system_instruction=system_prompt,
-        max_output_tokens=220,
+        max_output_tokens=1000,
+        thinking_budget=128,  # low thinking level for spoken conversational flow
     )
 
 
-def generate_interview_report(transcript: str) -> Tuple[InterviewReportSchema, Dict[str, Any], str]:
+def generate_interview_report(transcript: str) -> Tuple[InterviewReportSchema, Dict[str, Any], str, str]:
     prompt = (
         f"You are an expert technical interviewer and auditor for ProveYours.\n"
         f"Analyze this mock interview transcript with STRICT GROUNDING in candidate answers.\n\n"
@@ -188,17 +207,19 @@ def generate_interview_report(transcript: str) -> Tuple[InterviewReportSchema, D
     last_exc = None
     for attempt in range(2):
         try:
-            raw_text, usage, model_used = _generate_with_fallback(
+            raw_text, usage, model_used, finish_reason = _generate_with_fallback(
                 contents=prompt,
                 response_mime_type="application/json",
                 response_schema=InterviewReportSchema,
-                max_output_tokens=1500,
+                max_output_tokens=2000,
+                thinking_budget=512,
             )
             validated = InterviewReportSchema.model_validate_json(raw_text)
-            return validated, usage, model_used
+            return validated, usage, model_used, finish_reason
         except Exception as e:
             logger.warning(f"Report generation attempt {attempt + 1} failed: {e}")
             last_exc = e
 
     raise RuntimeError(f"Report analysis failed after 2 attempts: {last_exc}")
+
 

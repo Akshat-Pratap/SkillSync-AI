@@ -81,6 +81,8 @@ class UserProfileUpdate(BaseModel):
 
 class ChatMessage(BaseModel):
     user_message: str
+    session_id: Optional[str] = None
+
 
 
 class AnalyzeRequest(BaseModel):
@@ -217,7 +219,7 @@ async def upload_resume(
         )
 
     try:
-        blueprint_text, usage, model_used = await run_in_threadpool(
+        blueprint_text, usage, model_used, finish_reason = await run_in_threadpool(
             ai.generate_resume_blueprint, extracted_text
         )
     except Exception as e:
@@ -235,6 +237,7 @@ async def upload_resume(
     }
 
 
+
 @app.post("/api/chat")
 async def chat_with_agent(
     message: ChatMessage,
@@ -248,9 +251,15 @@ async def chat_with_agent(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     blueprint = user.get("blueprint", "")
-    session = await run_in_threadpool(
-        db.get_or_create_active_session, user_id, user.get("job_preference") or "General SWE"
-    )
+    if message.session_id:
+        session = await run_in_threadpool(db.get_session_by_id, message.session_id)
+        if not session or str(session.get("user_id")) != str(user_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    else:
+        session = await run_in_threadpool(
+            db.get_or_create_active_session, user_id, user.get("job_preference") or "General SWE"
+        )
+
 
     turns = await run_in_threadpool(db.get_session_turns, session["id"])
     if len(turns) >= MAX_TURNS_PER_SESSION * 2:
@@ -271,7 +280,7 @@ async def chat_with_agent(
     )
 
     try:
-        reply_text, usage, model_used = await run_in_threadpool(
+        reply_text, usage, model_used, finish_reason = await run_in_threadpool(
             ai.generate_chat_reply, blueprint, turns, message.user_message
         )
     except Exception as e:
@@ -292,7 +301,9 @@ async def chat_with_agent(
         "session_id": str(session["id"]),
         "model_used": model_used,
         "tokens": usage,
+        "finish_reason": finish_reason,
     }
+
 
 
 @app.post("/api/analyze_interview")
@@ -331,12 +342,13 @@ async def analyze_interview(
         )
 
     try:
-        report_obj, usage, model_used = await run_in_threadpool(
+        report_obj, usage, model_used, finish_reason = await run_in_threadpool(
             ai.generate_interview_report, transcript
         )
     except Exception as e:
         logger.error(f"Interview analysis failed: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Analysis failed")
+
 
     existing_reports = await run_in_threadpool(db.get_user_reports, user_id)
     report_num = len(existing_reports) + 1
