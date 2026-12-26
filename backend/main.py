@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 load_dotenv()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 genai.configure(api_key=GEMINI_API_KEY)
 
 
@@ -28,11 +29,10 @@ CRITICAL RULES:
 
 app = FastAPI(title="SkillSync AI Backend")
 
-# ✅ FIXED: Added production URLs — replace the Vercel URL after deploying frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:3000",
+        FRONTEND_URL,
         "https://skill-sync-frontend-umber.vercel.app",  # main URL
         "https://skill-sync-ai-wine-delta.vercel.app",
     ],
